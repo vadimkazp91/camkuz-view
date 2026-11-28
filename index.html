@@ -46,37 +46,59 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 14px;
+      padding: 16px;
       margin-bottom: 14px;
     }
-    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+    .input-wrap { position: relative; margin-bottom: 12px; }
     input {
       width: 100%;
       background: #0f1115;
       border: 1px solid var(--border);
       color: var(--text);
       border-radius: 10px;
-      padding: 11px 12px;
-      font-size: 15px;
-      margin-bottom: 12px;
+      padding: 12px 14px;
+      font-size: 16px;
       outline: none;
     }
     input:focus { border-color: var(--blue); }
-    .row { display: flex; gap: 10px; }
-    .row > div { flex: 1; }
+    .eye-btn {
+      position: absolute;
+      right: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-size: 18px;
+      padding: 4px 8px;
+      width: auto;
+      cursor: pointer;
+    }
     button {
       border: none;
       border-radius: 10px;
-      padding: 12px 14px;
-      font-size: 14px;
+      padding: 13px 14px;
+      font-size: 15px;
       font-weight: 600;
       cursor: pointer;
       color: #fff;
       background: var(--blue);
       width: 100%;
     }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
     button.green { background: #16a34a; }
     button.gray { background: #2b3240; }
+    .err-box {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid var(--red);
+      color: #fca5a5;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      margin-bottom: 12px;
+      text-align: center;
+    }
     .video-wrap {
       position: relative;
       background: #000;
@@ -138,7 +160,6 @@
       border-radius: 6px;
       color: #cbd5e1;
     }
-    details summary { cursor: pointer; font-size: 13px; color: var(--muted); user-select: none; }
   </style>
 </head>
 <body>
@@ -150,27 +171,26 @@
 
 <div class="container">
 
+  <!-- Вход по единому логину и PIN-коду -->
   <div id="loginCard" class="card">
-    <h3 style="margin:0 0 12px 0;font-size:16px;">Подключение к камере</h3>
-    <div class="row">
-      <div>
-        <label>ID комнаты</label>
-        <input id="inRoom" type="text" placeholder="например, cam-3393" autocapitalize="none" />
-      </div>
-      <div>
-        <label>PIN-код</label>
-        <input id="inPin" type="password" inputmode="numeric" placeholder="****" />
-      </div>
+    <h3 style="margin:0 0 14px 0;font-size:17px;text-align:center;">Личный кабинет камеры</h3>
+    
+    <label>Логин</label>
+    <div class="input-wrap">
+      <input id="inLogin" type="text" placeholder="Введите логин" autocapitalize="none" autocomplete="username" />
     </div>
-    <details style="margin-bottom:12px;">
-      <summary>Адрес облака Cloudflare</summary>
-      <div style="margin-top:8px;">
-        <input id="inCloud" type="url" value="https://camkuz-cloud.dompabianice26.workers.dev" />
-      </div>
-    </details>
-    <button id="btnConnect" class="green">Подключиться и запомнить</button>
+
+    <label>PIN-код</label>
+    <div class="input-wrap">
+      <input id="inPin" type="password" placeholder="Введите PIN-код" autocapitalize="none" autocomplete="current-password" style="padding-right:44px;" />
+      <button type="button" id="btnTogglePin" class="eye-btn" title="Показать/скрыть">👁</button>
+    </div>
+
+    <div id="loginError" class="err-box hidden">❌ Неверный логин или PIN-код. Доступ запрещён.</div>
+    <button id="btnConnect" class="green">Войти и запомнить</button>
   </div>
 
+  <!-- Защищённый личный кабинет -->
   <div id="mainPanel" class="hidden">
     <div class="tabs">
       <div id="tabLive" class="tab active">🔴 Прямой эфир</div>
@@ -215,8 +235,8 @@
 </div>
 
 <script>
-  const DEFAULT_CLOUD = "https://camkuz-cloud.dompabianice26.workers.dev";
-  const STORAGE_KEY = "camkuz_session_v1";
+  const CLOUD_URL = "https://camkuz-cloud.dompabianice26.workers.dev";
+  const STORAGE_KEY = "camkuz_auth_v3";
 
   let session = null;
   let mqttClient = null;
@@ -250,37 +270,55 @@
     return sdp.replace(/(m=video.*\r\n)/g, "$1b=AS:" + kbps + "\r\n");
   }
 
-  function loadInitialSession() {
-    const params = new URLSearchParams(window.location.search);
-    const qRoom = params.get("room");
-    const qPin = params.get("pin");
-    const qCloud = params.get("cloud");
-
-    if (qRoom && qPin) {
-      session = {
-        room: qRoom.trim(),
-        pin: qPin.trim(),
-        cloud: (qCloud || DEFAULT_CLOUD).trim().replace(/\/$/, "")
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-      window.history.replaceState({}, document.title, window.location.pathname);
+  async function verifyAndLogin(loginCandidate, pinCandidate, isAuto = false) {
+    const cleanLogin = (loginCandidate || "").trim();
+    const cleanPin = (pinCandidate || "").trim();
+    if (!cleanLogin || !cleanPin) {
+      if (!isAuto) {
+        el("loginError").textContent = "Введите логин и PIN-код.";
+        el("loginError").classList.remove("hidden");
+      }
       return;
     }
 
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      if (saved && saved.room && saved.pin) {
-        session = saved;
-      }
-    } catch (e) {}
-  }
+    const btn = el("btnConnect");
+    const errBox = el("loginError");
+    btn.disabled = true;
+    btn.textContent = "Проверка доступа...";
+    errBox.classList.add("hidden");
 
-  function enterPanel() {
-    el("loginCard").classList.add("hidden");
-    el("mainPanel").classList.remove("hidden");
-    el("btnLogout").classList.remove("hidden");
-    startLiveStream();
-    loadArchiveList();
+    try {
+      const res = await fetch(`${CLOUD_URL}/auth?room=${encodeURIComponent(cleanLogin)}&pin=${encodeURIComponent(cleanPin)}`);
+      if (!res.ok) {
+        localStorage.removeItem(STORAGE_KEY);
+        if (!isAuto) {
+          errBox.textContent = "❌ Неверный логин или PIN-код. Доступ запрещён.";
+          errBox.classList.remove("hidden");
+        }
+        btn.disabled = false;
+        btn.textContent = "Войти и запомнить";
+        return;
+      }
+
+      session = { login: cleanLogin, pin: cleanPin };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+      window.history.replaceState({}, document.title, window.location.pathname);
+
+      el("loginCard").classList.add("hidden");
+      el("mainPanel").classList.remove("hidden");
+      el("btnLogout").classList.remove("hidden");
+
+      startLiveStream();
+      loadArchiveList();
+    } catch (e) {
+      if (!isAuto) {
+        errBox.textContent = "Ошибка связи с сервером. Проверьте интернет.";
+        errBox.classList.remove("hidden");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Войти и запомнить";
+    }
   }
 
   function startLiveStream() {
@@ -291,10 +329,10 @@
     const video = el("liveVideo");
     video.srcObject = null;
     el("liveOverlay").classList.remove("hidden");
-    el("liveStatusText").textContent = "Поиск камеры " + session.room + "...";
+    el("liveStatusText").textContent = "Подключение к камере...";
     setDot("");
 
-    const topic = "camkuz_v1/" + session.room + "/signal";
+    const topic = "camkuz_v1/" + session.login + "/signal";
     mqttClient = mqtt.connect("wss://broker.emqx.io:8084/mqtt", { reconnectPeriod: 2500 });
 
     mqttClient.on("connect", () => {
@@ -315,7 +353,7 @@
 
       if (msg.type === "auth_error") {
         setDot("err");
-        el("liveStatusText").textContent = "❌ Неверный PIN-код для комнаты " + session.room;
+        el("liveStatusText").textContent = "❌ Данные на телефоне-камере не совпадают (укажите Kuz и Kuz28032023)";
         return;
       }
 
@@ -382,7 +420,7 @@
     listBox.innerHTML = '<div style="color:var(--muted);font-size:13px;">Загрузка списка из облака...</div>';
 
     try {
-      const url = `${session.cloud}/list?room=${encodeURIComponent(session.room)}&pin=${encodeURIComponent(session.pin)}`;
+      const url = `${CLOUD_URL}/list?room=${encodeURIComponent(session.login)}&pin=${encodeURIComponent(session.pin)}`;
       const res = await fetch(url);
       if (!res.ok) throw new Error("HTTP " + res.status);
       const data = await res.json();
@@ -422,30 +460,26 @@
     playerBox.classList.remove("hidden");
     el("nowPlayingLabel").textContent = "Воспроизведение: " + formatClipName(fileName);
 
-    const videoUrl = `${session.cloud}/video?room=${encodeURIComponent(session.room)}&pin=${encodeURIComponent(session.pin)}&file=${encodeURIComponent(fileName)}`;
+    const videoUrl = `${CLOUD_URL}/video?room=${encodeURIComponent(session.login)}&pin=${encodeURIComponent(session.pin)}&file=${encodeURIComponent(fileName)}`;
     player.src = videoUrl;
     player.play().catch(() => {});
     playerBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
-  el("btnConnect").onclick = () => {
-    const room = el("inRoom").value.trim();
-    const pin = el("inPin").value.trim();
-    const cloud = (el("inCloud").value.trim() || DEFAULT_CLOUD).replace(/\/$/, "");
-    if (!room || !pin) {
-      alert("Введите ID комнаты и PIN-код");
-      return;
-    }
-    session = { room, pin, cloud };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-    enterPanel();
+  el("btnTogglePin").onclick = () => {
+    const inp = el("inPin");
+    inp.type = inp.type === "password" ? "text" : "password";
   };
+
+  el("btnConnect").onclick = () => verifyAndLogin(el("inLogin").value, el("inPin").value, false);
 
   el("btnLogout").onclick = () => {
     localStorage.removeItem(STORAGE_KEY);
     if (pc) pc.close();
     if (mqttClient) mqttClient.end(true);
     session = null;
+    el("inLogin").value = "";
+    el("inPin").value = "";
     el("mainPanel").classList.add("hidden");
     el("btnLogout").classList.add("hidden");
     el("loginCard").classList.remove("hidden");
@@ -464,7 +498,7 @@
 
   el("btnShareLink").onclick = async () => {
     if (!session) return;
-    const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(session.room)}&pin=${encodeURIComponent(session.pin)}`;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?login=${encodeURIComponent(session.login)}&pin=${encodeURIComponent(session.pin)}`;
     try {
       await navigator.clipboard.writeText(shareUrl);
       alert("Ссылка скопирована! Отправьте её жене — вход выполнится автоматически.");
@@ -488,10 +522,21 @@
     loadArchiveList();
   };
 
-  loadInitialSession();
-  if (session) {
-    enterPanel();
-  }
+  (function initAuth() {
+    const params = new URLSearchParams(window.location.search);
+    const qLogin = params.get("login");
+    const qPin = params.get("pin");
+    if (qLogin && qPin) {
+      verifyAndLogin(qLogin, qPin, true);
+      return;
+    }
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      if (saved && saved.login && saved.pin) {
+        verifyAndLogin(saved.login, saved.pin, true);
+      }
+    } catch (e) {}
+  })();
 </script>
 </body>
 </html>
