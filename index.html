@@ -78,7 +78,7 @@
     button {
       border: none;
       border-radius: 10px;
-      padding: 12px 14px;
+      padding: 12px 10px;
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
@@ -99,7 +99,6 @@
       margin-bottom: 12px;
       text-align: center;
     }
-    /* Адаптивный контейнер: автоматически подстраивается под книжный (вертикальный) и альбомный формат */
     .video-wrap {
       position: relative;
       background: #000;
@@ -140,11 +139,11 @@
       top: 16px;
       right: 16px;
       z-index: 10000;
-      background: rgba(15, 17, 21, 0.72);
-      border: 1px solid rgba(255,255,255,0.25);
+      background: rgba(15, 17, 21, 0.78);
+      border: 1px solid rgba(255,255,255,0.28);
       color: #fff;
       width: auto;
-      padding: 8px 14px;
+      padding: 9px 15px;
       border-radius: 20px;
       font-size: 13px;
     }
@@ -390,7 +389,6 @@
       if (msg.from !== "camera") return;
 
       if (msg.type === "orientation") {
-        // Автоматически перестраиваем пропорции при развороте камеры
         const v = el("liveVideo");
         if (v.videoWidth && v.videoHeight) {
           v.style.aspectRatio = v.videoWidth + " / " + v.videoHeight;
