@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>CamKuz — Видеоняня HD</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --card: #181c23;
+      --border: #262c38;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --blue: #3b82f6;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding-bottom: 32px;
+    }
+    header {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    header h1 { margin: 0; font-size: 17px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #64748b; display: inline-block; }
+    .dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.err { background: var(--red); }
+    .container { max-width: 720px; margin: 0 auto; padding: 14px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    input {
+      width: 100%;
+      background: #0f1115;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 11px 12px;
+      font-size: 15px;
+      margin-bottom: 12px;
+      outline: none;
+    }
+    input:focus { border-color: var(--blue); }
+    .row { display: flex; gap: 10px; }
+    .row > div { flex: 1; }
+    button {
+      border: none;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      color: #fff;
+      background: var(--blue);
+      width: 100%;
+    }
+    button.green { background: #16a34a; }
+    button.gray { background: #2b3240; }
+    .video-wrap {
+      position: relative;
+      background: #000;
+      border-radius: 12px;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+    .overlay-msg {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0, 0, 0, 0.72);
+      text-align: center;
+      padding: 16px;
+      font-size: 14px;
+      color: #e2e8f0;
+    }
+    .hidden { display: none !important; }
+    .controls { display: flex; gap: 8px; margin-top: 10px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+    .tab {
+      flex: 1;
+      background: #1e242e;
+      color: var(--muted);
+      padding: 10px;
+      text-align: center;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .tab.active { background: #1e293b; color: #fff; border-color: var(--blue); }
+    .archive-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 11px 12px;
+      background: #12151c;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 8px;
+      cursor: pointer;
+    }
+    .archive-item.playing { border-color: var(--green); background: #13221a; }
+    .archive-title { font-size: 14px; font-weight: 600; }
+    .archive-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .badge {
+      font-size: 11px;
+      background: #262c38;
+      padding: 4px 8px;
+      border-radius: 6px;
+      color: #cbd5e1;
+    }
+    details summary { cursor: pointer; font-size: 13px; color: var(--muted); user-select: none; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1><span id="statusDot" class="dot"></span> CamKuz HD</h1>
+  <button id="btnLogout" class="gray hidden" style="width:auto;padding:7px 12px;font-size:12px;">Выйти</button>
+</header>
+
+<div class="container">
+
+  <div id="loginCard" class="card">
+    <h3 style="margin:0 0 12px 0;font-size:16px;">Подключение к камере</h3>
+    <div class="row">
+      <div>
+        <label>ID комнаты</label>
+        <input id="inRoom" type="text" placeholder="например, cam-3393" autocapitalize="none" />
+      </div>
+      <div>
+        <label>PIN-код</label>
+        <input id="inPin" type="password" inputmode="numeric" placeholder="****" />
+      </div>
+    </div>
+    <details style="margin-bottom:12px;">
+      <summary>Адрес облака Cloudflare</summary>
+      <div style="margin-top:8px;">
+        <input id="inCloud" type="url" value="https://camkuz-cloud.dompabianice26.workers.dev" />
+      </div>
+    </details>
+    <button id="btnConnect" class="green">Подключиться и запомнить</button>
+  </div>
+
+  <div id="mainPanel" class="hidden">
+    <div class="tabs">
+      <div id="tabLive" class="tab active">🔴 Прямой эфир</div>
+      <div id="tabArchive" class="tab">🗂 Архив (3 дня)</div>
+    </div>
+
+    <div id="liveSection" class="card">
+      <div class="video-wrap">
+        <video id="liveVideo" autoplay playsinline muted></video>
+        <div id="liveOverlay" class="overlay-msg">
+          <div id="liveStatusText">Подключение к камере...</div>
+        </div>
+      </div>
+      <div class="controls">
+        <button id="btnUnmute" class="green">🔇 Включить звук</button>
+        <button id="btnReconnect" class="gray">🔄 Обновить эфир</button>
+      </div>
+      <div style="margin-top:10px;">
+        <button id="btnShareLink" class="gray" style="font-size:13px;">🔗 Скопировать быструю ссылку для жены</button>
+      </div>
+    </div>
+
+    <div id="archiveSection" class="card hidden">
+      <div id="archivePlayerBox" class="hidden" style="margin-bottom:12px;">
+        <div style="font-size:13px;color:var(--green);margin-bottom:6px;" id="nowPlayingLabel">Запись:</div>
+        <div class="video-wrap">
+          <video id="archiveVideo" controls playsinline preload="metadata"></video>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <span style="font-size:14px;font-weight:600;">Записи в облаке</span>
+        <button id="btnRefreshArchive" class="gray" style="width:auto;padding:7px 12px;font-size:12px;">Обновить список</button>
+      </div>
+
+      <div id="archiveList">
+        <div style="color:var(--muted);font-size:13px;">Нажмите «Обновить список» для загрузки...</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  const DEFAULT_CLOUD = "https://camkuz-cloud.dompabianice26.workers.dev";
+  const STORAGE_KEY = "camkuz_session_v1";
+
+  let session = null;
+  let mqttClient = null;
+  let pc = null;
+  const viewerId = "v_" + Math.random().toString(36).slice(2, 10);
+
+  const rtcConfig = {
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+      {
+        urls: [
+          "turn:openrelay.metered.ca:80",
+          "turn:openrelay.metered.ca:443",
+          "turn:openrelay.metered.ca:443?transport=tcp"
+        ],
+        username: "openrelayproject",
+        credential: "openrelayproject"
+      }
+    ]
+  };
+
+  const el = id => document.getElementById(id);
+
+  function setDot(state) {
+    const d = el("statusDot");
+    d.className = "dot" + (state === "live" ? " live" : state === "err" ? " err" : "");
+  }
+
+  function boostSdpBitrate(sdp, kbps) {
+    return sdp.replace(/(m=video.*\r\n)/g, "$1b=AS:" + kbps + "\r\n");
+  }
+
+  function loadInitialSession() {
+    const params = new URLSearchParams(window.location.search);
+    const qRoom = params.get("room");
+    const qPin = params.get("pin");
+    const qCloud = params.get("cloud");
+
+    if (qRoom && qPin) {
+      session = {
+        room: qRoom.trim(),
+        pin: qPin.trim(),
+        cloud: (qCloud || DEFAULT_CLOUD).trim().replace(/\/$/, "")
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+      window.history.replaceState({}, document.title, window.location.pathname);
+      return;
+    }
+
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      if (saved && saved.room && saved.pin) {
+        session = saved;
+      }
+    } catch (e) {}
+  }
+
+  function enterPanel() {
+    el("loginCard").classList.add("hidden");
+    el("mainPanel").classList.remove("hidden");
+    el("btnLogout").classList.remove("hidden");
+    startLiveStream();
+    loadArchiveList();
+  }
+
+  function startLiveStream() {
+    if (!session) return;
+    if (pc) { pc.close(); pc = null; }
+    if (mqttClient) { mqttClient.end(true); mqttClient = null; }
+
+    const video = el("liveVideo");
+    video.srcObject = null;
+    el("liveOverlay").classList.remove("hidden");
+    el("liveStatusText").textContent = "Поиск камеры " + session.room + "...";
+    setDot("");
+
+    const topic = "camkuz_v1/" + session.room + "/signal";
+    mqttClient = mqtt.connect("wss://broker.emqx.io:8084/mqtt", { reconnectPeriod: 2500 });
+
+    mqttClient.on("connect", () => {
+      mqttClient.subscribe(topic);
+      el("liveStatusText").textContent = "Запрос видеопотока HD...";
+      mqttClient.publish(topic, JSON.stringify({
+        from: "viewer",
+        type: "join",
+        viewerId: viewerId,
+        pin: session.pin
+      }));
+    });
+
+    mqttClient.on("message", async (t, payload) => {
+      let msg;
+      try { msg = JSON.parse(payload.toString()); } catch (e) { return; }
+      if (msg.from !== "camera" || msg.viewerId !== viewerId) return;
+
+      if (msg.type === "auth_error") {
+        setDot("err");
+        el("liveStatusText").textContent = "❌ Неверный PIN-код для комнаты " + session.room;
+        return;
+      }
+
+      if (msg.type === "offer") {
+        if (pc) pc.close();
+        pc = new RTCPeerConnection(rtcConfig);
+
+        pc.ontrack = e => {
+          if (e.streams && e.streams[0]) {
+            video.srcObject = e.streams[0];
+            el("liveOverlay").classList.add("hidden");
+            setDot("live");
+          }
+        };
+
+        pc.onicecandidate = e => {
+          if (e.candidate && mqttClient) {
+            mqttClient.publish(topic, JSON.stringify({
+              from: "viewer",
+              type: "candidate",
+              viewerId: viewerId,
+              candidate: e.candidate
+            }));
+          }
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === "connected") {
+            el("liveOverlay").classList.add("hidden");
+            setDot("live");
+          } else if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+            setDot("err");
+            el("liveOverlay").classList.remove("hidden");
+            el("liveStatusText").textContent = "Связь прервалась. Нажмите «Обновить эфир».";
+          }
+        };
+
+        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        const answer = await pc.createAnswer();
+        answer.sdp = boostSdpBitrate(answer.sdp, 2500);
+        await pc.setLocalDescription(answer);
+
+        mqttClient.publish(topic, JSON.stringify({
+          from: "viewer",
+          type: "answer",
+          viewerId: viewerId,
+          sdp: pc.localDescription
+        }));
+      } else if (msg.type === "candidate" && pc && msg.candidate) {
+        try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch (e) {}
+      }
+    });
+  }
+
+  function formatClipName(fileName) {
+    const m = fileName.match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})/);
+    if (!m) return fileName;
+    return `${m[3]}.${m[2]}.${m[1]} в ${m[4]}:${m[5]}:${m[6]}`;
+  }
+
+  async function loadArchiveList() {
+    if (!session) return;
+    const listBox = el("archiveList");
+    listBox.innerHTML = '<div style="color:var(--muted);font-size:13px;">Загрузка списка из облака...</div>';
+
+    try {
+      const url = `${session.cloud}/list?room=${encodeURIComponent(session.room)}&pin=${encodeURIComponent(session.pin)}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      const files = data.files || [];
+
+      if (files.length === 0) {
+        listBox.innerHTML = '<div style="color:var(--muted);font-size:13px;">Записей пока нет. Камера сохраняет ролики каждую минуту.</div>';
+        return;
+      }
+
+      listBox.innerHTML = "";
+      files.forEach(f => {
+        const sizeMb = f.size ? (f.size / 1048576).toFixed(1) + " МБ" : "HD";
+        const item = document.createElement("div");
+        item.className = "archive-item";
+        item.innerHTML = `
+          <div>
+            <div class="archive-title">🎬 ${formatClipName(f.name)}</div>
+            <div class="archive-meta">${f.name} • ${sizeMb}</div>
+          </div>
+          <span class="badge">Смотреть</span>
+        `;
+        item.onclick = () => playArchiveClip(f.name, item);
+        listBox.appendChild(item);
+      });
+    } catch (e) {
+      listBox.innerHTML = `<div style="color:var(--red);font-size:13px;">Ошибка загрузки списка: ${e.message}</div>`;
+    }
+  }
+
+  function playArchiveClip(fileName, itemEl) {
+    document.querySelectorAll(".archive-item").forEach(i => i.classList.remove("playing"));
+    itemEl.classList.add("playing");
+
+    const playerBox = el("archivePlayerBox");
+    const player = el("archiveVideo");
+    playerBox.classList.remove("hidden");
+    el("nowPlayingLabel").textContent = "Воспроизведение: " + formatClipName(fileName);
+
+    const videoUrl = `${session.cloud}/video?room=${encodeURIComponent(session.room)}&pin=${encodeURIComponent(session.pin)}&file=${encodeURIComponent(fileName)}`;
+    player.src = videoUrl;
+    player.play().catch(() => {});
+    playerBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  el("btnConnect").onclick = () => {
+    const room = el("inRoom").value.trim();
+    const pin = el("inPin").value.trim();
+    const cloud = (el("inCloud").value.trim() || DEFAULT_CLOUD).replace(/\/$/, "");
+    if (!room || !pin) {
+      alert("Введите ID комнаты и PIN-код");
+      return;
+    }
+    session = { room, pin, cloud };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    enterPanel();
+  };
+
+  el("btnLogout").onclick = () => {
+    localStorage.removeItem(STORAGE_KEY);
+    if (pc) pc.close();
+    if (mqttClient) mqttClient.end(true);
+    session = null;
+    el("mainPanel").classList.add("hidden");
+    el("btnLogout").classList.add("hidden");
+    el("loginCard").classList.remove("hidden");
+    setDot("");
+  };
+
+  el("btnUnmute").onclick = () => {
+    const v = el("liveVideo");
+    v.muted = !v.muted;
+    el("btnUnmute").textContent = v.muted ? "🔇 Включить звук" : "🔊 Звук включён";
+    el("btnUnmute").className = v.muted ? "green" : "gray";
+  };
+
+  el("btnReconnect").onclick = () => startLiveStream();
+  el("btnRefreshArchive").onclick = () => loadArchiveList();
+
+  el("btnShareLink").onclick = async () => {
+    if (!session) return;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(session.room)}&pin=${encodeURIComponent(session.pin)}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      alert("Ссылка скопирована! Отправьте её жене — вход выполнится автоматически.");
+    } catch (e) {
+      prompt("Скопируйте эту ссылку:", shareUrl);
+    }
+  };
+
+  el("tabLive").onclick = () => {
+    el("tabLive").classList.add("active");
+    el("tabArchive").classList.remove("active");
+    el("liveSection").classList.remove("hidden");
+    el("archiveSection").classList.add("hidden");
+  };
+
+  el("tabArchive").onclick = () => {
+    el("tabArchive").classList.add("active");
+    el("tabLive").classList.remove("active");
+    el("archiveSection").classList.remove("hidden");
+    el("liveSection").classList.add("hidden");
+    loadArchiveList();
+  };
+
+  loadInitialSession();
+  if (session) {
+    enterPanel();
+  }
+</script>
+</body>
+</html>
