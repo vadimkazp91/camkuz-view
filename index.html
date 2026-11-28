@@ -127,12 +127,16 @@
       object-fit: contain;
       background: #000;
       display: block;
+      transition: filter 0.35s ease;
+    }
+    video.night-bw {
+      filter: grayscale(100%) contrast(1.45) brightness(1.55);
     }
     .video-wrap.fullscreen-mode video {
       width: 100vw;
       height: 100vh;
       max-height: 100vh;
-      object-fit: cover;
+      object-fit: contain;
     }
     .fs-exit-btn {
       position: absolute;
@@ -274,6 +278,7 @@
 <script>
   const CLOUD_URL = "https://camkuz-cloud.dompabianice26.workers.dev";
   const STORAGE_KEY = "camkuz_auth_v3";
+  const STREAM_BITRATE = 4500;
 
   let session = null;
   let mqttClient = null;
@@ -365,6 +370,7 @@
 
     const video = el("liveVideo");
     video.srcObject = null;
+    video.classList.remove("night-bw");
     el("liveOverlay").classList.remove("hidden");
     el("liveStatusText").textContent = "Подключение к камере...";
     setDot("");
@@ -374,7 +380,7 @@
 
     mqttClient.on("connect", () => {
       mqttClient.subscribe(topic);
-      el("liveStatusText").textContent = "Запрос видеопотока HD...";
+      el("liveStatusText").textContent = "Запрос видеопотока HQ...";
       mqttClient.publish(topic, JSON.stringify({
         from: "viewer",
         type: "join",
@@ -393,6 +399,13 @@
         if (v.videoWidth && v.videoHeight) {
           v.style.aspectRatio = v.videoWidth + " / " + v.videoHeight;
         }
+        return;
+      }
+
+      if (msg.type === "night_mode") {
+        const v = el("liveVideo");
+        if (msg.enabled) v.classList.add("night-bw");
+        else v.classList.remove("night-bw");
         return;
       }
 
@@ -440,7 +453,7 @@
 
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
         const answer = await pc.createAnswer();
-        answer.sdp = boostSdpBitrate(answer.sdp, 2500);
+        answer.sdp = boostSdpBitrate(answer.sdp, STREAM_BITRATE);
         await pc.setLocalDescription(answer);
 
         mqttClient.publish(topic, JSON.stringify({
