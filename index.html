@@ -170,6 +170,61 @@
       pointer-events: none;
       z-index: 5;
     }
+    .battery-badge {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      z-index: 16;
+      background: rgba(15, 17, 21, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      color: #f8fafc;
+      padding: 5px 10px;
+      border-radius: 14px;
+      font-size: 13px;
+      font-weight: 700;
+      pointer-events: none;
+      backdrop-filter: blur(4px);
+      transition: all 0.3s ease;
+    }
+    .battery-badge.charging {
+      border-color: rgba(34, 197, 94, 0.7);
+      color: #86efac;
+    }
+    .battery-badge.warn {
+      background: rgba(180, 83, 9, 0.9);
+      border-color: #fde047;
+      color: #fef08a;
+    }
+    .battery-badge.crit {
+      background: rgba(220, 38, 38, 0.94);
+      border-color: #fecaca;
+      color: #ffffff;
+      animation: bannerFlash 0.65s infinite alternate;
+    }
+    .video-wrap.dog-alarm-active .battery-badge {
+      top: 62px;
+    }
+    .battery-banner {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      right: 12px;
+      z-index: 19;
+      background: rgba(217, 119, 6, 0.94);
+      border: 2px solid #fde047;
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 13px;
+      text-align: center;
+      padding: 8px 10px;
+      border-radius: 10px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
+      pointer-events: none;
+    }
+    .battery-banner.crit {
+      background: rgba(220, 38, 38, 0.95);
+      border-color: #fecaca;
+    }
     .dog-banner {
       position: absolute;
       top: 12px;
@@ -190,13 +245,13 @@
       pointer-events: none;
     }
     @keyframes bannerFlash {
-      from { transform: scale(1); background: rgba(220, 38, 38, 0.92); }
-      to { transform: scale(1.015); background: rgba(185, 28, 28, 0.98); }
+      from { transform: scale(1); }
+      to { transform: scale(1.02); }
     }
     .zoom-badge {
       position: absolute;
-      bottom: 10px;
-      left: 10px;
+      bottom: 12px;
+      right: 12px;
       z-index: 15;
       background: rgba(15, 17, 21, 0.78);
       border: 1px solid rgba(255,255,255,0.22);
@@ -333,7 +388,9 @@
           <canvas id="detectCanvas"></canvas>
         </div>
 
+        <div id="camBatteryBadge" class="battery-badge hidden">🔋 --%</div>
         <div id="dogBanner" class="dog-banner hidden">🚨 ТРЕВОГА! В КОМНАТЕ СОБАКА!</div>
+        <div id="batteryBanner" class="battery-banner hidden">⚠️ НИЗКИЙ ЗАРЯД КАМЕРЫ!</div>
         <div id="zoomBadge" class="zoom-badge hidden">🔍 1.0x</div>
         <button id="btnExitFull" class="fs-exit-btn hidden">✕ Свернуть</button>
 
@@ -524,25 +581,101 @@
     pinchStartDist = 0;
   });
 
+  /* ==================== БАТАРЕЯ КАМЕРЫ И ОПОВЕЩЕНИЕ 15% / 10% ==================== */
+  let lastBatteryAlertBucket = 0;
+  let audioCtx = null;
+
+  function ensureAudioContext() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx && !audioCtx) audioCtx = new Ctx();
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    } catch (e) {}
+  }
+
+  function triggerLowBatteryAlert(level) {
+    ensureAudioContext();
+    try {
+      if (audioCtx) {
+        const notes = [660, 520, 660];
+        notes.forEach((freq, idx) => {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = "sine";
+          osc.frequency.value = freq;
+          const t0 = audioCtx.currentTime + idx * 0.2;
+          gain.gain.setValueAtTime(0.24, t0);
+          gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.17);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(t0);
+          osc.stop(t0 + 0.18);
+        });
+      }
+    } catch (e) {}
+
+    setTimeout(() => {
+      try {
+        if ("speechSynthesis" in window) {
+          const utter = new SpeechSynthesisUtterance(`Внимание! На телефоне-камере осталось ${level} процентов заряда!`);
+          utter.lang = "ru-RU";
+          utter.rate = 1.05;
+          utter.volume = 1.0;
+          window.speechSynthesis.speak(utter);
+        }
+      } catch (e) {}
+    }, 620);
+  }
+
+  function updateCameraBatteryUI(level, charging, alertThreshold) {
+    if (typeof level !== "number" || level < 0) return;
+
+    const badge = el("camBatteryBadge");
+    const banner = el("batteryBanner");
+    badge.classList.remove("hidden", "charging", "warn", "crit");
+
+    if (charging) {
+      badge.textContent = `⚡ ${level}%`;
+      badge.classList.add("charging");
+      banner.classList.add("hidden");
+      lastBatteryAlertBucket = 0;
+      return;
+    }
+
+    if (level <= 10) {
+      badge.textContent = `🪫 ${level}%`;
+      badge.classList.add("crit");
+      banner.textContent = `🚨 КРИТИЧЕСКИЙ ЗАРЯД КАМЕРЫ: ${level}%! Срочно подключите зарядку!`;
+      banner.classList.remove("hidden");
+      banner.classList.add("crit");
+    } else if (level <= 15) {
+      badge.textContent = `🪫 ${level}%`;
+      badge.classList.add("warn");
+      banner.textContent = `⚠️ НИЗКИЙ ЗАРЯД КАМЕРЫ: ${level}%! Поставьте телефон на зарядку.`;
+      banner.classList.remove("hidden", "crit");
+    } else {
+      badge.textContent = `🔋 ${level}%`;
+      banner.classList.add("hidden");
+      lastBatteryAlertBucket = 0;
+      return;
+    }
+
+    const bucket = level <= 5 ? 5 : (level <= 10 ? 10 : 15);
+    if (alertThreshold > 0 || bucket !== lastBatteryAlertBucket) {
+      lastBatteryAlertBucket = bucket;
+      triggerLowBatteryAlert(level);
+    }
+  }
+
   /* ==================== ИИ-ДЕТЕКТОР СОБАКИ + СИГНАЛИЗАЦИЯ + ГОЛОС ==================== */
   let dogDetectorEnabled = false;
   let cocoModel = null;
   let dogDetectTimer = null;
   let lastAlarmVoiceTime = 0;
   let lastDogSeenTime = 0;
-  let audioCtx = null;
 
   function unlockAudioAndSpeech() {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx && !audioCtx) {
-        audioCtx = new Ctx();
-      }
-      if (audioCtx && audioCtx.state === "suspended") {
-        audioCtx.resume();
-      }
-    } catch (e) {}
-
+    ensureAudioContext();
     try {
       if ("speechSynthesis" in window) {
         window.speechSynthesis.cancel();
@@ -559,12 +692,9 @@
     if (now - lastAlarmVoiceTime < 7000) return;
     lastAlarmVoiceTime = now;
 
-    // 1. Звуковая сигнализация (3 резких сигнала сирены)
+    ensureAudioContext();
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx && !audioCtx) audioCtx = new Ctx();
       if (audioCtx) {
-        if (audioCtx.state === "suspended") audioCtx.resume();
         const freqs = [960, 1280, 960];
         freqs.forEach((f, idx) => {
           const osc = audioCtx.createOscillator();
@@ -582,7 +712,6 @@
       }
     } catch (e) {}
 
-    // 2. Голосовое оповещение «В комнате собака»
     setTimeout(() => {
       try {
         if ("speechSynthesis" in window) {
@@ -668,7 +797,6 @@
       const h = bh * scaleY;
       const scorePct = Math.round(d.score * 100);
 
-      // Красный квадрат вокруг собаки
       ctx.fillStyle = "rgba(239, 68, 68, 0.16)";
       ctx.fillRect(x, y, w, h);
 
@@ -676,7 +804,6 @@
       ctx.lineWidth = 4;
       ctx.strokeRect(x, y, w, h);
 
-      // Подпись над красным квадратом
       const label = `🐕 СОБАКА ${scorePct}%`;
       ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, sans-serif";
       const textW = ctx.measureText(label).width + 14;
@@ -840,6 +967,11 @@
       try { msg = JSON.parse(payload.toString()); } catch (e) { return; }
       if (msg.from !== "camera") return;
 
+      if (msg.type === "battery") {
+        updateCameraBatteryUI(msg.level, msg.charging, msg.alertThreshold || 0);
+        return;
+      }
+
       if (msg.type === "night_mode") {
         const v = el("liveVideo");
         if (msg.enabled) v.classList.add("night-bw");
@@ -1001,6 +1133,7 @@
   };
 
   el("btnUnmute").onclick = () => {
+    ensureAudioContext();
     const v = el("liveVideo");
     v.muted = !v.muted;
     el("btnUnmute").textContent = v.muted ? "🔇 Звук" : "🔊 Вкл";
