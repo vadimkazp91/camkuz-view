@@ -7,6 +7,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>CamKuz — Видеоняня HD</title>
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
   <style>
     :root {
       --bg: #0f1115;
@@ -89,6 +91,7 @@
     button:disabled { opacity: 0.6; cursor: not-allowed; }
     button.green { background: #16a34a; }
     button.gray { background: #2b3240; }
+    button.red { background: #dc2626; box-shadow: 0 0 12px rgba(239, 68, 68, 0.45); }
     .err-box {
       background: rgba(239, 68, 68, 0.14);
       border: 1px solid var(--red);
@@ -110,6 +113,16 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      touch-action: none;
+      user-select: none;
+    }
+    .video-wrap.dog-alarm-active {
+      box-shadow: 0 0 0 4px #ef4444, 0 0 24px rgba(239, 68, 68, 0.8);
+      animation: alarmBorderPulse 0.7s infinite alternate;
+    }
+    @keyframes alarmBorderPulse {
+      from { box-shadow: 0 0 0 3px #ef4444, 0 0 12px rgba(239, 68, 68, 0.5); }
+      to { box-shadow: 0 0 0 6px #ff2a2a, 0 0 30px rgba(239, 68, 68, 0.95); }
     }
     .video-wrap.fullscreen-mode {
       position: fixed;
@@ -120,6 +133,16 @@
       height: 100vh;
       width: 100vw;
     }
+    .zoom-stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform-origin: center center;
+      will-change: transform;
+    }
     video {
       width: 100%;
       height: auto;
@@ -128,6 +151,7 @@
       background: #000;
       display: block;
       transition: filter 0.35s ease;
+      pointer-events: none;
     }
     video.night-bw {
       filter: grayscale(100%) contrast(1.45) brightness(1.55);
@@ -138,13 +162,58 @@
       max-height: 100vh;
       object-fit: contain;
     }
+    #detectCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 5;
+    }
+    .dog-banner {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      z-index: 20;
+      background: rgba(220, 38, 38, 0.94);
+      border: 2px solid #fecaca;
+      color: #fff;
+      font-weight: 800;
+      font-size: 15px;
+      text-align: center;
+      padding: 10px 12px;
+      border-radius: 10px;
+      letter-spacing: 0.4px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
+      animation: bannerFlash 0.6s infinite alternate;
+      pointer-events: none;
+    }
+    @keyframes bannerFlash {
+      from { transform: scale(1); background: rgba(220, 38, 38, 0.92); }
+      to { transform: scale(1.015); background: rgba(185, 28, 28, 0.98); }
+    }
+    .zoom-badge {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      z-index: 15;
+      background: rgba(15, 17, 21, 0.78);
+      border: 1px solid rgba(255,255,255,0.22);
+      color: #fff;
+      padding: 4px 10px;
+      border-radius: 14px;
+      font-size: 12px;
+      font-weight: 600;
+      pointer-events: none;
+    }
     .fs-exit-btn {
       position: absolute;
       top: 16px;
       right: 16px;
       z-index: 10000;
-      background: rgba(15, 17, 21, 0.78);
-      border: 1px solid rgba(255,255,255,0.28);
+      background: rgba(15, 17, 21, 0.82);
+      border: 1px solid rgba(255,255,255,0.3);
       color: #fff;
       width: auto;
       padding: 9px 15px;
@@ -154,6 +223,7 @@
     .overlay-msg {
       position: absolute;
       inset: 0;
+      z-index: 25;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -166,6 +236,26 @@
     }
     .hidden { display: none !important; }
     .controls { display: flex; gap: 8px; margin-top: 10px; }
+    .zoom-bar {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+      align-items: center;
+    }
+    .zoom-btn {
+      flex: 1;
+      background: #1f2530;
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+      padding: 8px 4px;
+      font-size: 13px;
+      border-radius: 8px;
+    }
+    .zoom-btn.active {
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #fff;
+    }
     .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
     .tab {
       flex: 1;
@@ -238,18 +328,38 @@
 
     <div id="liveSection" class="card">
       <div id="liveVideoWrap" class="video-wrap">
-        <video id="liveVideo" autoplay playsinline muted></video>
+        <div id="zoomStage" class="zoom-stage">
+          <video id="liveVideo" autoplay playsinline muted></video>
+          <canvas id="detectCanvas"></canvas>
+        </div>
+
+        <div id="dogBanner" class="dog-banner hidden">🚨 ТРЕВОГА! В КОМНАТЕ СОБАКА!</div>
+        <div id="zoomBadge" class="zoom-badge hidden">🔍 1.0x</div>
         <button id="btnExitFull" class="fs-exit-btn hidden">✕ Свернуть</button>
+
         <div id="liveOverlay" class="overlay-msg">
           <div id="liveStatusText">Подключение к камере...</div>
         </div>
       </div>
+
+      <div class="zoom-bar">
+        <button type="button" class="zoom-btn active" data-zoom="1">🔍 1x</button>
+        <button type="button" class="zoom-btn" data-zoom="2">2x</button>
+        <button type="button" class="zoom-btn" data-zoom="3">3x</button>
+        <button type="button" class="zoom-btn" data-zoom="4">4x</button>
+      </div>
+
       <div class="controls">
         <button id="btnUnmute" class="green">🔇 Звук</button>
         <button id="btnFullscreen" class="blue">⛶ На весь экран</button>
         <button id="btnReconnect" class="gray">🔄 Обновить</button>
       </div>
-      <div style="margin-top:10px;">
+
+      <div style="margin-top:8px;">
+        <button id="btnDogGuard" class="gray">🐕 Детектор собаки: ВЫКЛ</button>
+      </div>
+
+      <div style="margin-top:8px;">
         <button id="btnShareLink" class="gray" style="font-size:13px;">🔗 Скопировать быструю ссылку для жены</button>
       </div>
     </div>
@@ -258,7 +368,7 @@
       <div id="archivePlayerBox" class="hidden" style="margin-bottom:12px;">
         <div style="font-size:13px;color:var(--green);margin-bottom:6px;" id="nowPlayingLabel">Запись:</div>
         <div class="video-wrap">
-          <video id="archiveVideo" controls playsinline preload="metadata"></video>
+          <video id="archiveVideo" controls playsinline preload="metadata" style="pointer-events:auto;"></video>
         </div>
       </div>
 
@@ -283,6 +393,7 @@
   let session = null;
   let mqttClient = null;
   let pc = null;
+  let pendingCandidates = [];
   const viewerId = "v_" + Math.random().toString(36).slice(2, 10);
 
   const rtcConfig = {
@@ -312,6 +423,340 @@
     return sdp.replace(/(m=video.*\r\n)/g, "$1b=AS:" + kbps + "\r\n");
   }
 
+  /* ==================== ПРИБЛИЖЕНИЕ И ПАНТОГРАФ (ZOOM & PAN) ==================== */
+  let zoomScale = 1;
+  let panX = 0;
+  let panY = 0;
+  let isDragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  let lastTapTime = 0;
+
+  function clampPan() {
+    const wrap = el("liveVideoWrap");
+    if (!wrap || zoomScale <= 1) {
+      panX = 0;
+      panY = 0;
+      return;
+    }
+    const maxX = (wrap.clientWidth * (zoomScale - 1)) / 2;
+    const maxY = (wrap.clientHeight * (zoomScale - 1)) / 2;
+    panX = Math.max(-maxX, Math.min(maxX, panX));
+    panY = Math.max(-maxY, Math.min(maxY, panY));
+  }
+
+  function applyZoomTransform() {
+    clampPan();
+    const stage = el("zoomStage");
+    stage.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomScale})`;
+
+    const badge = el("zoomBadge");
+    if (zoomScale > 1.02) {
+      badge.textContent = `🔍 ${zoomScale.toFixed(1)}x`;
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
+
+    document.querySelectorAll(".zoom-btn").forEach(b => {
+      const z = parseFloat(b.dataset.zoom);
+      b.classList.toggle("active", Math.abs(zoomScale - z) < 0.25);
+    });
+  }
+
+  function setZoom(newScale) {
+    zoomScale = Math.max(1, Math.min(5, newScale));
+    if (zoomScale === 1) {
+      panX = 0;
+      panY = 0;
+    }
+    applyZoomTransform();
+  }
+
+  document.querySelectorAll(".zoom-btn").forEach(btn => {
+    btn.onclick = () => setZoom(parseFloat(btn.dataset.zoom));
+  });
+
+  const videoWrapEl = el("liveVideoWrap");
+
+  videoWrapEl.addEventListener("touchstart", e => {
+    if (e.target.tagName === "BUTTON") return;
+    if (e.touches.length === 2) {
+      isDragging = false;
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartDist = Math.hypot(dx, dy);
+      pinchStartScale = zoomScale;
+    } else if (e.touches.length === 1) {
+      const now = Date.now();
+      if (now - lastTapTime < 280) {
+        setZoom(zoomScale > 1.2 ? 1 : 2.5);
+        lastTapTime = 0;
+        return;
+      }
+      lastTapTime = now;
+      if (zoomScale > 1) {
+        isDragging = true;
+        dragStartX = e.touches[0].clientX - panX;
+        dragStartY = e.touches[0].clientY - panY;
+      }
+    }
+  }, { passive: true });
+
+  videoWrapEl.addEventListener("touchmove", e => {
+    if (e.touches.length === 2 && pinchStartDist > 0) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      zoomScale = Math.max(1, Math.min(5, pinchStartScale * (dist / pinchStartDist)));
+      applyZoomTransform();
+    } else if (e.touches.length === 1 && isDragging && zoomScale > 1) {
+      panX = e.touches[0].clientX - dragStartX;
+      panY = e.touches[0].clientY - dragStartY;
+      applyZoomTransform();
+    }
+  }, { passive: true });
+
+  videoWrapEl.addEventListener("touchend", () => {
+    isDragging = false;
+    pinchStartDist = 0;
+  });
+
+  /* ==================== ИИ-ДЕТЕКТОР СОБАКИ + СИГНАЛИЗАЦИЯ + ГОЛОС ==================== */
+  let dogDetectorEnabled = false;
+  let cocoModel = null;
+  let dogDetectTimer = null;
+  let lastAlarmVoiceTime = 0;
+  let lastDogSeenTime = 0;
+  let audioCtx = null;
+
+  function unlockAudioAndSpeech() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx && !audioCtx) {
+        audioCtx = new Ctx();
+      }
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume();
+      }
+    } catch (e) {}
+
+    try {
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance("Детектор собаки включён");
+        u.lang = "ru-RU";
+        u.rate = 1.1;
+        window.speechSynthesis.speak(u);
+      }
+    } catch (e) {}
+  }
+
+  function triggerDogSoundAndVoice() {
+    const now = Date.now();
+    if (now - lastAlarmVoiceTime < 7000) return;
+    lastAlarmVoiceTime = now;
+
+    // 1. Звуковая сигнализация (3 резких сигнала сирены)
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx && !audioCtx) audioCtx = new Ctx();
+      if (audioCtx) {
+        if (audioCtx.state === "suspended") audioCtx.resume();
+        const freqs = [960, 1280, 960];
+        freqs.forEach((f, idx) => {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = "triangle";
+          osc.frequency.value = f;
+          const t0 = audioCtx.currentTime + idx * 0.16;
+          gain.gain.setValueAtTime(0.28, t0);
+          gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.14);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(t0);
+          osc.stop(t0 + 0.15);
+        });
+      }
+    } catch (e) {}
+
+    // 2. Голосовое оповещение «В комнате собака»
+    setTimeout(() => {
+      try {
+        if ("speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance("Внимание! В комнате собака!");
+          utter.lang = "ru-RU";
+          utter.rate = 1.05;
+          utter.pitch = 1.05;
+          utter.volume = 1.0;
+          window.speechSynthesis.speak(utter);
+        }
+      } catch (e) {}
+    }, 520);
+  }
+
+  function setDogAlarmVisual(active) {
+    const wrap = el("liveVideoWrap");
+    const banner = el("dogBanner");
+    if (active) {
+      wrap.classList.add("dog-alarm-active");
+      banner.classList.remove("hidden");
+    } else {
+      wrap.classList.remove("dog-alarm-active");
+      banner.classList.add("hidden");
+    }
+  }
+
+  function clearDetectCanvas() {
+    const canvas = el("detectCanvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  function getRenderedVideoRect(video, canvasW, canvasH) {
+    const vw = video.videoWidth || 1280;
+    const vh = video.videoHeight || 720;
+    const videoRatio = vw / vh;
+    const boxRatio = canvasW / canvasH;
+    let renderW, renderH, offsetX, offsetY;
+
+    if (videoRatio > boxRatio) {
+      renderW = canvasW;
+      renderH = canvasW / videoRatio;
+      offsetX = 0;
+      offsetY = (canvasH - renderH) / 2;
+    } else {
+      renderH = canvasH;
+      renderW = canvasH * videoRatio;
+      offsetX = (canvasW - renderW) / 2;
+      offsetY = 0;
+    }
+    return { vw, vh, renderW, renderH, offsetX, offsetY };
+  }
+
+  function drawDogBoxes(dogs) {
+    const video = el("liveVideo");
+    const canvas = el("detectCanvas");
+    const stage = el("zoomStage");
+    if (!video || !canvas || !stage) return;
+
+    const cw = stage.clientWidth || video.clientWidth || 320;
+    const ch = stage.clientHeight || video.clientHeight || 240;
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, cw, ch);
+
+    if (!dogs || dogs.length === 0) return;
+
+    const r = getRenderedVideoRect(video, cw, ch);
+    const scaleX = r.renderW / r.vw;
+    const scaleY = r.renderH / r.vh;
+
+    dogs.forEach(d => {
+      const [bx, by, bw, bh] = d.bbox;
+      const x = r.offsetX + bx * scaleX;
+      const y = r.offsetY + by * scaleY;
+      const w = bw * scaleX;
+      const h = bh * scaleY;
+      const scorePct = Math.round(d.score * 100);
+
+      // Красный квадрат вокруг собаки
+      ctx.fillStyle = "rgba(239, 68, 68, 0.16)";
+      ctx.fillRect(x, y, w, h);
+
+      ctx.strokeStyle = "#ef4444";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(x, y, w, h);
+
+      // Подпись над красным квадратом
+      const label = `🐕 СОБАКА ${scorePct}%`;
+      ctx.font = "bold 14px -apple-system, BlinkMacSystemFont, sans-serif";
+      const textW = ctx.measureText(label).width + 14;
+      const labelY = Math.max(24, y);
+      ctx.fillStyle = "#dc2626";
+      ctx.fillRect(x - 2, labelY - 24, textW, 24);
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(label, x + 5, labelY - 7);
+    });
+  }
+
+  async function runDogDetectionStep() {
+    if (!dogDetectorEnabled || !cocoModel) return;
+    const video = el("liveVideo");
+    if (!video || video.readyState < 2 || !video.videoWidth) return;
+
+    try {
+      const predictions = await cocoModel.detect(video, 8, 0.42);
+      if (!dogDetectorEnabled) return;
+
+      const dogs = predictions.filter(p => p.class === "dog");
+      if (dogs.length > 0) {
+        lastDogSeenTime = Date.now();
+        drawDogBoxes(dogs);
+        setDogAlarmVisual(true);
+        triggerDogSoundAndVoice();
+      } else {
+        clearDetectCanvas();
+        if (Date.now() - lastDogSeenTime > 1200) {
+          setDogAlarmVisual(false);
+        }
+      }
+    } catch (e) {}
+  }
+
+  el("btnDogGuard").onclick = async () => {
+    const btn = el("btnDogGuard");
+
+    if (dogDetectorEnabled) {
+      dogDetectorEnabled = false;
+      if (dogDetectTimer) {
+        clearInterval(dogDetectTimer);
+        dogDetectTimer = null;
+      }
+      clearDetectCanvas();
+      setDogAlarmVisual(false);
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      btn.textContent = "🐕 Детектор собаки: ВЫКЛ";
+      btn.className = "gray";
+      return;
+    }
+
+    unlockAudioAndSpeech();
+    btn.disabled = true;
+    btn.textContent = "⏳ Загрузка ИИ-детектора...";
+
+    try {
+      if (!cocoModel) {
+        if (!window.cocoSsd) {
+          throw new Error("Библиотека ИИ не загрузилась");
+        }
+        cocoModel = await cocoSsd.load({ base: "lite_mobilenet_v2" });
+      }
+      dogDetectorEnabled = true;
+      btn.textContent = "🚨 Детектор собаки: ВКЛ (нажмите, чтобы выключить)";
+      btn.className = "red";
+
+      if (dogDetectTimer) clearInterval(dogDetectTimer);
+      dogDetectTimer = setInterval(runDogDetectionStep, 280);
+    } catch (e) {
+      alert("Не удалось запустить детектор: " + e.message);
+      btn.textContent = "🐕 Детектор собаки: ВЫКЛ";
+      btn.className = "gray";
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  /* ==================== АВТОРИЗАЦИЯ И ПРЯМОЙ ЭФИР ==================== */
   async function verifyAndLogin(loginCandidate, pinCandidate, isAuto = false) {
     const cleanLogin = (loginCandidate || "").trim();
     const cleanPin = (pinCandidate || "").trim();
@@ -367,6 +812,7 @@
     if (!session) return;
     if (pc) { pc.close(); pc = null; }
     if (mqttClient) { mqttClient.end(true); mqttClient = null; }
+    pendingCandidates = [];
 
     const video = el("liveVideo");
     video.srcObject = null;
@@ -394,18 +840,15 @@
       try { msg = JSON.parse(payload.toString()); } catch (e) { return; }
       if (msg.from !== "camera") return;
 
-      if (msg.type === "orientation") {
-        const v = el("liveVideo");
-        if (v.videoWidth && v.videoHeight) {
-          v.style.aspectRatio = v.videoWidth + " / " + v.videoHeight;
-        }
-        return;
-      }
-
       if (msg.type === "night_mode") {
         const v = el("liveVideo");
         if (msg.enabled) v.classList.add("night-bw");
         else v.classList.remove("night-bw");
+        return;
+      }
+
+      if (msg.type === "orientation") {
+        clearDetectCanvas();
         return;
       }
 
@@ -419,6 +862,7 @@
 
       if (msg.type === "offer") {
         if (pc) pc.close();
+        pendingCandidates = [];
         pc = new RTCPeerConnection(rtcConfig);
 
         pc.ontrack = e => {
@@ -452,6 +896,11 @@
         };
 
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        while (pendingCandidates.length > 0) {
+          const c = pendingCandidates.shift();
+          try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch (e) {}
+        }
+
         const answer = await pc.createAnswer();
         answer.sdp = boostSdpBitrate(answer.sdp, STREAM_BITRATE);
         await pc.setLocalDescription(answer);
@@ -463,7 +912,11 @@
           sdp: pc.localDescription
         }));
       } else if (msg.type === "candidate" && pc && msg.candidate) {
-        try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch (e) {}
+        if (pc.remoteDescription && pc.remoteDescription.type) {
+          try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch (e) {}
+        } else {
+          pendingCandidates.push(msg.candidate);
+        }
       }
     });
   }
@@ -494,12 +947,13 @@
       listBox.innerHTML = "";
       files.forEach(f => {
         const sizeMb = f.size ? (f.size / 1048576).toFixed(1) + " МБ" : "HD";
+        const tooBigWarning = f.size && f.size > 20 * 1024 * 1024 ? " (более 20 МБ)" : "";
         const item = document.createElement("div");
         item.className = "archive-item";
         item.innerHTML = `
           <div>
             <div class="archive-title">🎬 ${formatClipName(f.name)}</div>
-            <div class="archive-meta">${f.name} • ${sizeMb}</div>
+            <div class="archive-meta">${f.name} • ${sizeMb}${tooBigWarning}</div>
           </div>
           <span class="badge">Смотреть</span>
         `;
@@ -556,12 +1010,22 @@
   el("btnFullscreen").onclick = () => {
     el("liveVideoWrap").classList.add("fullscreen-mode");
     el("btnExitFull").classList.remove("hidden");
+    setZoom(1);
   };
 
   el("btnExitFull").onclick = () => {
     el("liveVideoWrap").classList.remove("fullscreen-mode");
     el("btnExitFull").classList.add("hidden");
+    setZoom(1);
   };
+
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && el("liveVideoWrap").classList.contains("fullscreen-mode")) {
+      el("liveVideoWrap").classList.remove("fullscreen-mode");
+      el("btnExitFull").classList.add("hidden");
+      setZoom(1);
+    }
+  });
 
   el("btnReconnect").onclick = () => startLiveStream();
   el("btnRefreshArchive").onclick = () => loadArchiveList();
@@ -578,6 +1042,7 @@
   };
 
   el("tabLive").onclick = () => {
+    el("archiveVideo").pause();
     el("tabLive").classList.add("active");
     el("tabArchive").classList.remove("active");
     el("liveSection").classList.remove("hidden");
