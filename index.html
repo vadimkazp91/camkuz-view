@@ -412,8 +412,9 @@
         <button id="btnReconnect" class="gray">🔄 Обновить</button>
       </div>
 
-      <div style="margin-top:8px;">
-        <button id="btnDogGuard" class="gray">🐕 Детектор собаки: ВЫКЛ</button>
+      <div class="controls">
+        <button id="btnQuality" class="gray">⚡ Эфир: Плавный HD</button>
+        <button id="btnDogGuard" class="gray">🐕 Детектор: ВЫКЛ</button>
       </div>
 
       <div style="margin-top:8px;">
@@ -445,12 +446,12 @@
 <script>
   const CLOUD_URL = "https://camkuz-cloud.dompabianice26.workers.dev";
   const STORAGE_KEY = "camkuz_auth_v3";
-  const STREAM_BITRATE = 4500;
 
   let session = null;
   let mqttClient = null;
   let pc = null;
   let pendingCandidates = [];
+  let qualityMode = "smooth";
   const viewerId = "v_" + Math.random().toString(36).slice(2, 10);
 
   const rtcConfig = {
@@ -479,6 +480,26 @@
   function boostSdpBitrate(sdp, kbps) {
     return sdp.replace(/(m=video.*\r\n)/g, "$1b=AS:" + kbps + "\r\n");
   }
+
+  el("btnQuality").onclick = () => {
+    qualityMode = qualityMode === "smooth" ? "max" : "smooth";
+    const btn = el("btnQuality");
+    if (qualityMode === "max") {
+      btn.textContent = "💎 Эфир: Макс. 1080p";
+      btn.className = "blue";
+    } else {
+      btn.textContent = "⚡ Эфир: Плавный HD";
+      btn.className = "gray";
+    }
+    if (session && mqttClient && mqttClient.connected) {
+      const topic = "camkuz_v1/" + session.login + "/signal";
+      mqttClient.publish(topic, JSON.stringify({
+        from: "viewer",
+        type: "set_quality",
+        quality: qualityMode
+      }));
+    }
+  };
 
   /* ==================== ПРИБЛИЖЕНИЕ И ПАНТОГРАФ (ZOOM & PAN) ==================== */
   let zoomScale = 1;
@@ -667,10 +688,16 @@
     }
   }
 
-  /* ==================== ИИ-ДЕТЕКТОР СОБАКИ + СИГНАЛИЗАЦИЯ + ГОЛОС ==================== */
+  /* ==================== ИИ-ДЕТЕКТОР СОБАКИ (ОБЛЕГЧЁННЫЙ БУФЕР 320x320) ==================== */
+  const AI_INPUT_SIZE = 320;
+  const aiSampleCanvas = document.createElement("canvas");
+  aiSampleCanvas.width = AI_INPUT_SIZE;
+  aiSampleCanvas.height = AI_INPUT_SIZE;
+  const aiSampleCtx = aiSampleCanvas.getContext("2d", { willReadFrequently: true, alpha: false });
+
   let dogDetectorEnabled = false;
   let cocoModel = null;
-  let dogDetectTimer = null;
+  let dogDetectLoopId = null;
   let lastAlarmVoiceTime = 0;
   let lastDogSeenTime = 0;
 
@@ -764,7 +791,7 @@
       offsetX = (canvasW - renderW) / 2;
       offsetY = 0;
     }
-    return { vw, vh, renderW, renderH, offsetX, offsetY };
+    return { renderW, renderH, offsetX, offsetY };
   }
 
   function drawDogBoxes(dogs) {
@@ -786,8 +813,8 @@
     if (!dogs || dogs.length === 0) return;
 
     const r = getRenderedVideoRect(video, cw, ch);
-    const scaleX = r.renderW / r.vw;
-    const scaleY = r.renderH / r.vh;
+    const scaleX = r.renderW / AI_INPUT_SIZE;
+    const scaleY = r.renderH / AI_INPUT_SIZE;
 
     dogs.forEach(d => {
       const [bx, by, bw, bh] = d.bbox;
@@ -816,28 +843,36 @@
     });
   }
 
-  async function runDogDetectionStep() {
-    if (!dogDetectorEnabled || !cocoModel) return;
+  async function scheduleNextDogCheck() {
+    if (!dogDetectorEnabled) return;
+
     const video = el("liveVideo");
-    if (!video || video.readyState < 2 || !video.videoWidth) return;
+    const isLiveTabVisible = !el("liveSection").classList.contains("hidden") && !document.hidden;
 
-    try {
-      const predictions = await cocoModel.detect(video, 8, 0.42);
-      if (!dogDetectorEnabled) return;
+    if (cocoModel && isLiveTabVisible && video && video.readyState >= 2 && video.videoWidth > 0) {
+      try {
+        aiSampleCtx.drawImage(video, 0, 0, AI_INPUT_SIZE, AI_INPUT_SIZE);
+        const predictions = await cocoModel.detect(aiSampleCanvas, 5, 0.42);
+        if (!dogDetectorEnabled) return;
 
-      const dogs = predictions.filter(p => p.class === "dog");
-      if (dogs.length > 0) {
-        lastDogSeenTime = Date.now();
-        drawDogBoxes(dogs);
-        setDogAlarmVisual(true);
-        triggerDogSoundAndVoice();
-      } else {
-        clearDetectCanvas();
-        if (Date.now() - lastDogSeenTime > 1200) {
-          setDogAlarmVisual(false);
+        const dogs = predictions.filter(p => p.class === "dog");
+        if (dogs.length > 0) {
+          lastDogSeenTime = Date.now();
+          drawDogBoxes(dogs);
+          setDogAlarmVisual(true);
+          triggerDogSoundAndVoice();
+        } else {
+          clearDetectCanvas();
+          if (Date.now() - lastDogSeenTime > 1200) {
+            setDogAlarmVisual(false);
+          }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
+
+    if (dogDetectorEnabled) {
+      dogDetectLoopId = setTimeout(scheduleNextDogCheck, 650);
+    }
   }
 
   el("btnDogGuard").onclick = async () => {
@@ -845,23 +880,26 @@
 
     if (dogDetectorEnabled) {
       dogDetectorEnabled = false;
-      if (dogDetectTimer) {
-        clearInterval(dogDetectTimer);
-        dogDetectTimer = null;
+      if (dogDetectLoopId) {
+        clearTimeout(dogDetectLoopId);
+        dogDetectLoopId = null;
       }
       clearDetectCanvas();
       setDogAlarmVisual(false);
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-      btn.textContent = "🐕 Детектор собаки: ВЫКЛ";
+      btn.textContent = "🐕 Детектор: ВЫКЛ";
       btn.className = "gray";
       return;
     }
 
     unlockAudioAndSpeech();
     btn.disabled = true;
-    btn.textContent = "⏳ Загрузка ИИ-детектора...";
+    btn.textContent = "⏳ Загрузка ИИ...";
 
     try {
+      if (window.tf && tf.ready) {
+        await tf.ready();
+      }
       if (!cocoModel) {
         if (!window.cocoSsd) {
           throw new Error("Библиотека ИИ не загрузилась");
@@ -869,14 +907,14 @@
         cocoModel = await cocoSsd.load({ base: "lite_mobilenet_v2" });
       }
       dogDetectorEnabled = true;
-      btn.textContent = "🚨 Детектор собаки: ВКЛ (нажмите, чтобы выключить)";
+      btn.textContent = "🚨 Детектор: ВКЛ";
       btn.className = "red";
 
-      if (dogDetectTimer) clearInterval(dogDetectTimer);
-      dogDetectTimer = setInterval(runDogDetectionStep, 280);
+      if (dogDetectLoopId) clearTimeout(dogDetectLoopId);
+      scheduleNextDogCheck();
     } catch (e) {
       alert("Не удалось запустить детектор: " + e.message);
-      btn.textContent = "🐕 Детектор собаки: ВЫКЛ";
+      btn.textContent = "🐕 Детектор: ВЫКЛ";
       btn.className = "gray";
     } finally {
       btn.disabled = false;
@@ -953,7 +991,7 @@
 
     mqttClient.on("connect", () => {
       mqttClient.subscribe(topic);
-      el("liveStatusText").textContent = "Запрос видеопотока HQ...";
+      el("liveStatusText").textContent = "Запрос видеопотока HD...";
       mqttClient.publish(topic, JSON.stringify({
         from: "viewer",
         type: "join",
@@ -1002,6 +1040,13 @@
             video.srcObject = e.streams[0];
             el("liveOverlay").classList.add("hidden");
             setDot("live");
+            if (qualityMode === "max") {
+              mqttClient.publish(topic, JSON.stringify({
+                from: "viewer",
+                type: "set_quality",
+                quality: "max"
+              }));
+            }
           }
         };
 
@@ -1033,8 +1078,9 @@
           try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch (e) {}
         }
 
+        const targetKbps = qualityMode === "max" ? 3200 : 1800;
         const answer = await pc.createAnswer();
-        answer.sdp = boostSdpBitrate(answer.sdp, STREAM_BITRATE);
+        answer.sdp = boostSdpBitrate(answer.sdp, targetKbps);
         await pc.setLocalDescription(answer);
 
         mqttClient.publish(topic, JSON.stringify({
